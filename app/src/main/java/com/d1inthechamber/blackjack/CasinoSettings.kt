@@ -74,8 +74,13 @@ internal fun RoomsPage(model:BlackjackViewModel,onBack:()->Unit){
     CasinoFrame(model,"ROOMS",onBack){
         Text("CHOOSE YOUR ROOM",color=model.room.accent,fontSize=20.sp,modifier=Modifier.padding(top=12.dp))
         Text("Changes the original character, room, cards, border and music. Every game stays saved.",color=Color(0xFFE7E2EA),fontSize=13.sp,modifier=Modifier.testTag("rooms-content"))
+        if(model.profile.active) {
+            Text("Career follows your current room. Switch to free play to choose any room.",color=Color.White,fontSize=14.sp)
+            OutlinedButton(enabled=model.canChangeMode,onClick={model.toggleCareer()}){Text("RETURN TO FREE PLAY")}
+            if(!model.canChangeMode)Text("Finish your open hand first.",color=Color.White)
+        }
         RoomStyle.entries.forEach{room->
-            Card(onClick={model.selectRoom(room)},border=BorderStroke(if(room==model.room)3.dp else 1.dp,room.accent),colors=CardDefaults.cardColors(containerColor=Color(0xFF17131B)),modifier=Modifier.fillMaxWidth()){
+            Card(onClick={model.selectRoom(room)},enabled=!model.profile.active||room==model.room,border=BorderStroke(if(room==model.room)3.dp else 1.dp,room.accent),colors=CardDefaults.cardColors(containerColor=Color(0xFF17131B)),modifier=Modifier.fillMaxWidth()){
                 Box(Modifier.fillMaxWidth().height(120.dp)){
                     Image(painterResource(room.background),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.58f)))

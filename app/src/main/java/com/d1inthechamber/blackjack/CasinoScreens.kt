@@ -85,22 +85,10 @@ fun GameRoot(model:BlackjackViewModel) {
                 "SOLITAIRE"->SolitaireScreen(model,lobby)
                 "POKER"->PokerScreen(model,lobby)
                 "CRAPS"->CrapsScreen(model,lobby)
-                else->CasinoFrame(model,"THE CASINO FLOOR",null){
-                    Text("CASINO CHAOS",fontSize=32.sp,fontWeight=FontWeight.Black,color=model.room.accent,letterSpacing=2.sp,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().testTag("casino-title"))
-
-                    Spacer(Modifier.height(12.dp))
-                    Button(enabled=model.hasSaved,onClick={enter(model.casino.lastGame)},modifier=Modifier.fillMaxWidth()){Text("CONTINUE")}
-                    val locked=model.game.inRound||model.game.shuffling
-                    if(locked)Text("Your blackjack hand is waiting. Finish it before entering another game.",color=model.room.accent)
-                    val entries=listOf(Triple("BLACKJACK","♠","Your original table • animated dealers"),Triple("SLOTS","7","Themed reels • fixed odds • instant chaos"),Triple("SOLITAIRE","♣","Classic solitaire • drag full stacks"),Triple("POKER","♦","Texas Hold’em • three original rivals"),Triple("CRAPS","⚄","Street dice • real bills • character showdown"))
-                    for((name,symbol,detail) in entries) {
-                        Card(onClick={enter(name)},enabled=!locked||name=="BLACKJACK",colors=CardDefaults.cardColors(containerColor=Color(0xE516141C)),border=BorderStroke(1.dp,model.room.accent.copy(alpha=.5f)),modifier=Modifier.fillMaxWidth().padding(vertical=4.dp)){
-                            Row(Modifier.padding(16.dp),verticalAlignment=Alignment.CenterVertically){Text(symbol,color=model.room.accent,fontSize=34.sp,modifier=Modifier.width(50.dp));Column(Modifier.weight(1f)){Text(name,fontWeight=FontWeight.Black,color=Color.White,fontSize=20.sp)}}
-                        }
-                    }
-                    if(model.casino.poker.seated)Text("Poker table: ${model.casino.poker.seats[0].stack} chips held • return to poker to cash out",color=model.room.accent,fontSize=12.sp)
-                    TextButton(onClick={if(model.hasSaved)confirmNew=true else {model.startNew();enter("BLACKJACK")}},modifier=Modifier.fillMaxWidth()){Text("START NEW GAME")}
-                    Text("Virtual chips only • Free refills • No purchases",color=Color.LightGray,fontSize=12.sp)
+                "CAREER"->CareerPage(model,lobby,enter)
+                "STATS"->StatsPage(model,lobby)
+                else->CasinoFloor(model,enter,{screen=it}) {
+                    if(model.hasSaved) confirmNew=true else {model.startNew();enter("BLACKJACK")}
                 }
             }}
             }
@@ -113,7 +101,7 @@ fun GameRoot(model:BlackjackViewModel) {
                 modifier=Modifier.align(Alignment.TopCenter).padding(horizontal=12.dp)
             )
             }
-            if(confirmNew)AlertDialog(onDismissRequest={confirmNew=false},title={Text("Start a fresh casino?")},text={Text("This replaces all saved games and table chips with a new 1,000-chip bankroll.")},confirmButton={TextButton(onClick={model.startNew();confirmNew=false;enter("BLACKJACK")}){Text("START FRESH")}},dismissButton={TextButton(onClick={confirmNew=false}){Text("CANCEL")}})
+            if(confirmNew)AlertDialog(onDismissRequest={confirmNew=false},title={Text("Start a fresh casino?")},text={Text("This clears all saved games, career progress and statistics. You start again with 1,000 virtual chips.")},confirmButton={TextButton(onClick={model.startNew();confirmNew=false;enter("BLACKJACK")}){Text("START FRESH")}},dismissButton={TextButton(onClick={confirmNew=false}){Text("CANCEL")}})
         }
     }
 }
@@ -132,7 +120,7 @@ private fun CasinoNavigation(screen:String,onGames:()->Unit,onRooms:()->Unit,onS
 }
 
 @Composable
-internal fun CasinoFrame(model:BlackjackViewModel,title:String,onBack:(()->Unit)?,content:@Composable ColumnScope.(Int)->Unit){
+internal fun CasinoFrame(model:BlackjackViewModel,title:String,onBack:(()->Unit)?,displayBank:Double=model.game.bankroll,allowRefill:Boolean=true,content:@Composable ColumnScope.(Int)->Unit){
     RoomMusic(model.room,model.settings.music)
     Box(Modifier.fillMaxSize()){
         Image(painterResource(model.room.background),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -140,13 +128,13 @@ internal fun CasinoFrame(model:BlackjackViewModel,title:String,onBack:(()->Unit)
         Column(Modifier.align(Alignment.TopCenter).widthIn(max=860.dp).fillMaxSize().padding(horizontal=16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 if(onBack!=null)TextButton(onClick=onBack){Text(if(title=="SETTINGS")"BACK" else "LOBBY")}
-                Text("${formatChips(model.game.bankroll)} CHIPS",Modifier.weight(1f),fontSize=15.sp,color=model.room.accent,fontWeight=FontWeight.Bold)
+                Text("${formatChips(displayBank)} CHIPS",Modifier.weight(1f),fontSize=15.sp,color=model.room.accent,fontWeight=FontWeight.Bold)
 
             }
 
             if(onBack!=null)Text(title,color=Color.White,fontSize=27.sp,fontWeight=FontWeight.Black)
             content(model.revision)
-            if(model.game.bankroll<10&&!model.game.inRound&&!model.game.shuffling)Button(onClick={model.refill()},modifier=Modifier.fillMaxWidth()){Text("REFILL • 1,000 FREE CHIPS")}
+            if(allowRefill&&model.game.bankroll<10&&!model.game.inRound&&!model.game.shuffling)Button(onClick={model.refill()},modifier=Modifier.fillMaxWidth()){Text("REFILL • 1,000 FREE CHIPS")}
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -168,6 +156,14 @@ internal fun SlotsScreen(model:BlackjackViewModel,onBack:()->Unit){
     val reelPositions=remember(game){List(3){Animatable(game.reels[it].toFloat())}}
     var help by remember{mutableStateOf(false)}
     val symbols=slotSymbols(model.room)
+    val glow=remember { Animatable(0f) }
+    LaunchedEffect(spinning,game.spins) {
+        if(spinning || game.returned==0) glow.snapTo(0f)
+        else {
+            repeat(2) { glow.animateTo(1f,tween(220));glow.animateTo(.3f,tween(270)) }
+            glow.animateTo(.72f,tween(230))
+        }
+    }
     LaunchedEffect(spinning){
         if(spinning){
             coroutineScope {
@@ -191,7 +187,9 @@ internal fun SlotsScreen(model:BlackjackViewModel,onBack:()->Unit){
         }
     }
     val pull:()->Unit={if(!spinning&&model.game.bankroll>=game.bet){audio?.play(CasinoSound.LEVER);model.change{model.game.bankroll-=game.bet;model.game.bankroll+=game.spin()};spinning=true}}
-    CasinoFrame(model,"CHAOS SLOTS",onBack){
+    // Commit the result when the lever is pulled, but only reveal it at the last reel stop.
+    val bank=slotDisplayBank(model.game.bankroll,game.returned,spinning)
+    CasinoFrame(model,"CHAOS SLOTS",onBack,bank,!spinning){
 
         Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
         Surface(color=Color(0xFF302019),shape=RoundedCornerShape(topStart=36.dp,topEnd=36.dp,bottomStart=12.dp,bottomEnd=12.dp),border=BorderStroke(4.dp,model.room.accent),modifier=Modifier.weight(1f)){
@@ -208,12 +206,21 @@ internal fun SlotsScreen(model:BlackjackViewModel,onBack:()->Unit){
                             repeat(4){cell->
                                 Box(Modifier.fillMaxWidth().offset(y=(68f*(cell-(position-floor(position)))).dp).height(68.dp),contentAlignment=Alignment.Center){SlotEmblem((n+cell+4)%5,model.room,Modifier.size(64.dp))}
                             }
-                            Box(Modifier.fillMaxWidth().offset(y=68.dp).height(68.dp).border(1.dp,model.room.accent.copy(alpha=.8f)))
+                            val winner = !spinning && game.returned>0 && winningReel(game.reels,i)
+                            val gold = model.room.accent
+                            Box(Modifier.fillMaxWidth().offset(y=68.dp).height(68.dp).border(1.dp,gold.copy(alpha=.8f))) {
+                                if(winner) Canvas(Modifier.fillMaxSize().testTag("winning-reel-$i")) {
+                                    val pulse = glow.value
+                                    drawRect(gold.copy(alpha=.16f*pulse))
+                                    drawRect(gold,style=Stroke((3f+pulse*5f).dp.toPx()))
+                                    drawLine(Color.White.copy(alpha=pulse),Offset.Zero,Offset(size.width*pulse,0f),4.dp.toPx())
+                                }
+                            }
                             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.80f),Color.Transparent,Color.Transparent,Color.Black.copy(alpha=.80f)))))
                         }
                     }
                 }
-                Text("◀  WIN LINE  ▶",color=model.room.accent,fontSize=12.sp)
+                Text(if (!spinning && game.returned>0) "★  WIN LINE   ×${SlotsGame.multiplier(game.reels)}  ★" else "◀  WIN LINE  ▶",color=model.room.accent,fontSize=12.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().background(Color(0xFF090909),RoundedCornerShape(5.dp)).padding(8.dp),horizontalArrangement=Arrangement.SpaceBetween){
                     Text("BET ${game.bet}",color=Color(0xFFEDB958),fontSize=12.sp)
@@ -225,8 +232,8 @@ internal fun SlotsScreen(model:BlackjackViewModel,onBack:()->Unit){
         }
         BanditLever(spinning,!spinning&&model.game.bankroll>=game.bet,pull,Modifier.width(46.dp).height(290.dp))
         }
-        Text(if(spinning)"Let them roll…" else game.message,color=if(game.returned>0)model.room.accent else Color.White,fontSize=18.sp,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(10,25,50).forEach{n->OutlinedButton(onClick={audio?.play(CasinoSound.CHIPS,.4f);model.change{game.bet=n}},enabled=!spinning,modifier=Modifier.weight(1f)){Text(if(n==game.bet)"● $n" else "$n")}}}
+        Text(if(spinning)"Let them roll…" else game.message,color=if(!spinning && game.returned>0)model.room.accent else Color.White,fontSize=18.sp,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(10,25,50).forEach{n->OutlinedButton(onClick={audio?.play(CasinoSound.CHIPS,.4f);model.change{game.bet=n}},enabled=!spinning&&model.game.bankroll>=n,modifier=Modifier.weight(1f)){Text(if(n==game.bet)"● $n" else "$n")}}}
         Button(onClick=pull,enabled=!spinning&&model.game.bankroll>=game.bet,modifier=Modifier.fillMaxWidth().height(60.dp).testTag("slot-spin")){Text(if(spinning)"SPINNING…" else "SPIN • ${game.bet} CHIPS",fontSize=18.sp,fontWeight=FontWeight.Black)}
         TextButton(onClick={help=true}){Text("PAY TABLE & RULES")}
 
@@ -278,3 +285,10 @@ private fun BanditLever(spinning:Boolean,enabled:Boolean,onPull:()->Unit,modifie
         drawCircle(Color(0xFFE66562),size.width*.09f,knob-Offset(size.width*.08f,size.width*.09f))
     }
 }
+
+
+internal fun slotDisplayBank(settled:Double,returned:Int,spinning:Boolean) =
+    if(spinning) settled-returned else settled
+
+internal fun winningReel(reels:List<Int>,index:Int):Boolean =
+    SlotsGame.multiplier(reels)>0 && (reels.distinct().size==1 || reels[index]==0)

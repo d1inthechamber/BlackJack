@@ -324,4 +324,31 @@ class CasinoSmokeTest {
             bank.enabled=true;assertTrue(bank.play(CasinoSound.CARD)>0)
         } finally { bank.close() }
     }
+
+    @Test fun floorOpensCareerAndStatsAndKeepsFreePlay() {
+        reset()
+        rule.onNodeWithTag("casino-floor").assertExists()
+        rule.onNodeWithText("CAREER").performScrollTo().performClick()
+        rule.onNodeWithText("Win 2 blackjack rounds").assertExists()
+        shot("career")
+        rule.onNodeWithTag("career-switch").performScrollTo().performClick()
+        rule.onNodeWithText("ROOM 1 / 7  ·  CAREER").assertExists()
+        rule.activityRule.scenario.recreate()
+        rule.onNodeWithText("ROOM 1 / 7  ·  CAREER").assertExists()
+        rule.onNodeWithText("CAREER").performScrollTo().performClick()
+        rule.onNodeWithTag("career-switch").performScrollTo().performClick()
+        val model=ViewModelProvider(rule.activity)[BlackjackViewModel::class.java]
+        rule.runOnIdle {
+            assertFalse(model.profile.active)
+            model.shootCraps(4,3)
+            model.finishCrapsCollection()
+        }
+        rule.onNodeWithText("STATS").performScrollTo().performClick()
+        rule.onNodeWithTag("stats-totals").assertTextEquals("1 round  ·  1 win")
+        shot("stats")
+        rule.onNodeWithTag("nav-games").performClick()
+        rule.onNodeWithText("BLACKJACK").performScrollTo().performClick()
+        rule.onNodeWithTag("visible-shoe").assertIsDisplayed()
+        reset()
+    }
 }

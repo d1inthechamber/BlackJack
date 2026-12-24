@@ -38,6 +38,32 @@ internal fun dealerSheet(room:RoomStyle)=when(room) {
     RoomStyle.EGYPT->R.drawable.poses_egypt;RoomStyle.IRON->R.drawable.poses_iron
     RoomStyle.WEST->R.drawable.poses_west;RoomStyle.PUNK->R.drawable.poses_punk;RoomStyle.GREEN->R.drawable.poses_green
 }
+
+/** Existing atlas poses: 6/7 clenched fists, 8/9 crossed arms, 10/11 laughing. */
+internal class DealerReaction(val beatMillis: Long, val poses: List<Int>)
+
+private class DealerTiming(val beatMillis: Long, val angry: List<Int>, val smug: List<Int>, val laugh: List<Int>)
+
+// Repeated poses are deliberate holds. The pharaoh pauses for effect while the punk snaps back.
+private val dealerTimings = mapOf(
+    RoomStyle.VEGAS to DealerTiming(235, listOf(6,7,7,6), listOf(8,9), listOf(8,10,11,10,8)),
+    RoomStyle.CARNIVAL to DealerTiming(170, listOf(6,7,6,7,6), listOf(8,9,8), listOf(10,11,10,11,10,11,10,9)),
+    RoomStyle.EGYPT to DealerTiming(340, listOf(6,6,7), listOf(9,8), listOf(9,10,11,8)),
+    RoomStyle.IRON to DealerTiming(250, listOf(7,6,7), listOf(8,8,9), listOf(11,10,11,9)),
+    RoomStyle.WEST to DealerTiming(280, listOf(6,7,6), listOf(9,9,8), listOf(9,10,11,10,8)),
+    RoomStyle.PUNK to DealerTiming(145, listOf(7,6,7,6,7,6), listOf(9,8,9), listOf(10,11,10,11,10,11,8)),
+    RoomStyle.GREEN to DealerTiming(210, listOf(7,6,6,7), listOf(8,9,8,9), listOf(10,11,11,10,9))
+)
+
+internal fun dealerReaction(room: RoomStyle, mood: DealerMood): DealerReaction {
+    val timing = dealerTimings.getValue(room)
+    return DealerReaction(timing.beatMillis, when (mood) {
+        DealerMood.IDLE -> listOf(0)
+        DealerMood.ANGRY -> timing.angry
+        DealerMood.SMUG -> timing.smug
+        DealerMood.LAUGH -> timing.laugh
+    })
+}
 // Decode/key once off the UI thread. No SurfaceView, GL context, or permanent frame loop.
 internal fun decodeDealer(context:android.content.Context,room:RoomStyle):ImageBitmap {
     val source=checkNotNull(BitmapFactory.decodeResource(context.resources,dealerSheet(room),BitmapFactory.Options().apply{inScaled=false}))
@@ -60,13 +86,14 @@ internal fun DealerStage(game:BlackjackState,animated:Boolean,flights:CardFlight
     val back=remember(room) { room.cardBack?.let { ImageBitmap.imageResource(context.resources,it) } }
     var reactionFrame by remember(room) { mutableIntStateOf(0) }
     val mood=if(game.finished&&!game.shuffling)dealerMood(game.lastRound?.net) else DealerMood.IDLE
-    LaunchedEffect(mood,animated,game.roundNumber,flights.pending) {
+    LaunchedEffect(room,mood,animated,game.roundNumber,flights.pending) {
         reactionFrame=0
-        if(animated&&!flights.pending) when(mood) {
-            DealerMood.IDLE->reactionFrame=0
-            DealerMood.ANGRY->{reactionFrame=6;delay(260);reactionFrame=7;delay(300);reactionFrame=6}
-            DealerMood.SMUG->reactionFrame=8
-            DealerMood.LAUGH->{repeat(6){reactionFrame=if(it%2==0)10 else 11;delay(240)};reactionFrame=8}
+        if (animated && !flights.pending && mood != DealerMood.IDLE) {
+            val reaction = dealerReaction(room, mood)
+            reaction.poses.forEachIndexed { index, pose ->
+                if (index > 0) delay(reaction.beatMillis)
+                reactionFrame = pose
+            }
         }
     }
     var shuffleTime by remember { mutableFloatStateOf(0f) }

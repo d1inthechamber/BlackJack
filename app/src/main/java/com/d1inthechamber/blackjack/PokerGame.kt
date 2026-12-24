@@ -39,21 +39,32 @@ internal enum class PokerAction { FOLD,CALL,RAISE }
 /** This is the entire input to the bot. Opponents' holes and the actual deck are deliberately absent. */
 internal data class PokerObservation(val hole:List<Card>,val board:List<Card>,val opponents:Int,val pot:Int,val toCall:Int,val stack:Int,val streetBet:Int,val currentBet:Int,val minRaise:Int,val canRaise:Boolean,val humanRaises:Int)
 internal data class PokerDecision(val action:PokerAction,val target:Int=0,val tell:String,val expression:Int)
-internal fun decidePoker(o:PokerObservation,p:PokerPersonality,rng:Random):PokerDecision {
+internal fun decidePoker(o: PokerObservation, p: PokerPersonality, rng: Random): PokerDecision =
+    decidePoker(o, p, rng, 0)
+
+internal fun decidePoker(o: PokerObservation, p: PokerPersonality, rng: Random, tier: Int): PokerDecision {
+    val level = tier.coerceIn(0, 7)
+    val skill = if (level == 0) 0.0 else (level - 1) / 6.0
+    val samples = if (level == 0) 36 else 16 + 8 * level
     val unseen=singlePack().filter{it !in o.hole && it !in o.board}
     var equity=0.0
-    repeat(36){
+    repeat(samples){
         val sample=shuffled(unseen,rng);val board=o.board+List(5-o.board.size){sample.removeAt(sample.lastIndex)}
         val own=pokerRank(o.hole+board);var best=own;var ties=1
         repeat(o.opponents){val rival=pokerRank(List(2){sample.removeAt(sample.lastIndex)}+board);if(rival>best){best=rival;ties=1}else if(rival==best)ties++}
         if(own==best)equity+=1.0/ties
     }
-    equity/=36
-    val bluff=rng.nextDouble()<p.bluff && equity<.48
-    val price=o.toCall.toDouble()/maxOf(1,o.pot+o.toCall)
-    val looseness=p.looseness+if(p==PokerPersonality.VETERAN&&o.humanRaises>3).08 else 0.0
+    equity /= samples
+    // Higher tiers use tighter estimates, attempt fewer multiway bluffs and
+    // weigh the price of a call more heavily than personality.
+    val bluffRate = p.bluff * (1.0 - skill * .28 * (o.opponents - 1))
+    val bluff = rng.nextDouble() < bluffRate && equity < .48
+    val call = minOf(o.stack, o.toCall)
+    val price = call.toDouble() / maxOf(1, o.pot + call)
+    val read = if (p == PokerPersonality.VETERAN && o.humanRaises > 3) .08 else 0.0
+    val looseness = (p.looseness + read) * (1.0 - .7 * skill)
     val raise=o.canRaise&&(bluff||equity>.58-looseness/2)&&rng.nextDouble()<p.aggression
-    val action=when{raise->PokerAction.RAISE;o.toCall==0->PokerAction.CALL;equity+looseness+(.10*rng.nextDouble())>=price+.09->PokerAction.CALL;else->PokerAction.FOLD}
+    val action=when{raise->PokerAction.RAISE;o.toCall==0->PokerAction.CALL;equity+looseness+(.10-.08*skill)*rng.nextDouble()>=price+.09-.065*skill->PokerAction.CALL;else->PokerAction.FOLD}
     val max=o.streetBet+o.stack
     val target= minOf(max,maxOf(o.currentBet+o.minRaise,o.currentBet+(o.pot*(if(bluff).7 else .45+p.aggression*.45)).toInt()))
     val signal=when(p){PokerPersonality.BULLY, PokerPersonality.SHOWBOAT->bluff;PokerPersonality.ROCK->equity>.65;PokerPersonality.GAMBLER->equity in .25.. .55;PokerPersonality.VETERAN->rng.nextBoolean()}
@@ -63,16 +74,7 @@ internal fun decidePoker(o:PokerObservation,p:PokerPersonality,rng:Random):Poker
 }
 /** Distributes layered pots; folded money counts, folded seats never win; unmatched excess is returned. */
 internal fun pokerPayouts(contributions:List<Int>,folded:List<Boolean>,ranks:List<PokerRank>,button:Int):List<Int> {
-    val out=MutableList(contributions.size){0};var previous=0
-    for(level in contributions.filter{it>0}.distinct().sorted()){
-        val members=contributions.indices.filter{contributions[it]>=level};val amount=(level-previous)*members.size;previous=level
-        val eligible=members.filter{!folded[it]}
-        if(members.size==1){out[members[0]]+=amount;continue}
-        require(eligible.isNotEmpty()){"Pot has no eligible player"}
-        val best=eligible.maxOf{ranks[it]};val winners=eligible.filter{ranks[it]==best}.sortedBy{(it-button-1+out.size)%out.size}
-        winners.forEachIndexed{i,s->out[s]+=amount/winners.size+if(i<amount%winners.size)1 else 0}
-    }
-    return out
+    return settlePokerPots(contributions, folded, ranks, button).paid
 }
 internal class PokerGame(val rng:Random=Random()):Serializable {
     var seats=mutableListOf<PokerSeat>()
@@ -93,12 +95,15 @@ internal class PokerGame(val rng:Random=Random()):Serializable {
     val seated get()=seats.isNotEmpty()
     fun sit(amount:Int,room:Int){
         require(!seated && amount>=100)
+        log.clear()
+        showdown = false
+        message = "Blinds 5 / 10"
         val casts=listOf(listOf("Knuckles","Pearl","Vince"),listOf("Rattle","Velvet","Grin"),listOf("Khepri","Nefra","Seth"),listOf("Rivet","Copper","Baron"),listOf("Tone","Diamond","Ace"),listOf("Riot","Static","Patch"),listOf("Haze","Clover","Resin"))
         val profiles=listOf(PokerPersonality.BULLY,PokerPersonality.ROCK,PokerPersonality.SHOWBOAT,PokerPersonality.GAMBLER,PokerPersonality.VETERAN)
         seats=mutableListOf(PokerSeat("You",PokerPersonality.VETERAN,amount))
         repeat(3){seats.add(PokerSeat(casts[room][it],profiles[(room+it)%5],500))}
     }
-    fun cashOut():Int {require(!active);val amount=seats.firstOrNull()?.stack?:0;seats.clear();board.clear();return amount}
+    fun cashOut():Int {require(!active);val amount=seats.firstOrNull()?.stack?:0;seats.clear();board.clear();log.clear();showdown=false;return amount}
     private fun next(i:Int,predicate:(Int)->Boolean):Int=(1..seats.size).map{(i+it)%seats.size}.firstOrNull(predicate)?:-1
     private fun put(i:Int,amount:Int){val p=seats[i];val n=minOf(amount,p.stack);require(n>=0);p.stack-=n;p.streetBet+=n;p.total+=n}
     fun startHand(){
@@ -135,7 +140,7 @@ internal class PokerGame(val rng:Random=Random()):Serializable {
     }
     private fun advance(who:Int){
         val alive=seats.indices.filter{!seats[it].folded}
-        if(alive.size==1){val winner=alive[0];val amount=pot;seats[winner].stack+=amount;seats.forEach{it.total=0};active=false;actor=-1;message="${seats[winner].name} wins $amount • everyone else folded";return}
+        if (alive.size == 1) { settleHand(reveal = false); return }
         val actionable=alive.filter{seats[it].stack>0}
         val pending=actionable.filter{seats[it].streetBet<currentBet || !seats[it].acted}
         if(pending.isNotEmpty() && !(actionable.size==1 && toCall(actionable[0])==0)){
@@ -147,13 +152,7 @@ internal class PokerGame(val rng:Random=Random()):Serializable {
         if(actionable.size<=1){advance(button);return}
         actor=next(button){it in actionable};message="${listOf("Pre-flop","Flop","Turn","River")[street]} • ${seats[actor].name} to act"
     }
-    private fun finish(){
-        val ranks=seats.map{if(it.folded)PokerRank(-1,"Folded") else pokerRank(it.hole+board)}
-        val payouts=pokerPayouts(seats.map{it.total},seats.map{it.folded},ranks,button)
-        seats.forEachIndexed{i,p->p.stack+=payouts[i];p.total=0;p.lastAction=if(p.folded)"Folded" else ranks[i].title;p.expression=if(payouts[i]>0)3 else 1}
-        message=payouts.indices.filter{payouts[it]>0}.joinToString(" • "){"${seats[it].name} +${payouts[it]} (${ranks[it].title})"}
-        active=false;showdown=true;actor=-1
-    }
+    private fun finish() { settleHand(reveal = true) }
     fun observation(i:Int)=PokerObservation(seats[i].hole.toList(),board.toList(),seats.count{!it.folded}-1,pot,toCall(i),seats[i].stack,seats[i].streetBet,currentBet,minRaise,canRaise(i),humanRaises)
     fun botStep(){if(!active||actor<=0)return;val p=seats[actor];val d=decidePoker(observation(actor),p.personality,rng);p.tell=d.tell;p.expression=d.expression;if(!act(d.action,d.target))act(PokerAction.CALL)}
 }

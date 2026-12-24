@@ -67,4 +67,103 @@ class UpgradeSmokeTest {
         assertEquals(0,upgraded.craps.rolls)
         assertFalse(upgraded.craps.active)
     }
+
+    @Test fun careerRestoresItsWalletAndCreditsEachSettledRoundExactlyOnce() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val initial = BlackjackViewModel(app)
+        initial.startNew()
+        val previousRoom = initial.room
+        try {
+            initial.selectRoom(RoomStyle.PUNK)
+            // Model a pre-career session. Use three identical naturals to distinguish
+            // a genuinely new result from repeated saves of the same settled round.
+            val natural = listOf(Card("A", "♥"), Card("10", "♣"), Card("K", "♠"), Card("8", "♦"))
+            val shoe = singlePack() + singlePack() + (natural + natural + natural).reversed()
+            val game = BlackjackState(Deck(shoe)).also { it.bankroll = 713.5 }
+            val casino = CasinoState().also { it.slots = SlotsGame(java.util.Random(17)) }
+            val store = CasinoStore(app)
+            store.save(game, casino, CrapsGame())
+            assertNull(requireNotNull(store.loadSession()).profile)
+
+            fun deal(model: BlackjackViewModel) {
+                model.game.newRound()
+                model.game.addBet(25)
+                model.game.beginDeal()
+                assertFalse(model.canChangeMode)
+                val mode = model.profile.active
+                model.toggleCareer()
+                assertEquals(mode, model.profile.active)
+                repeat(4) { model.game.dealNextCard() }
+                assertTrue(model.game.finished)
+                assertEquals(37.5, requireNotNull(model.game.lastRound).net, 0.0)
+            }
+
+            val first = BlackjackViewModel(app)
+            assertEquals(FloorProfile(), first.profile)
+            assertEquals(713.5, first.game.bankroll, 0.0)
+            first.toggleCareer()
+            first.selectRoom(RoomStyle.GREEN)
+            assertEquals(RoomStyle.VEGAS, first.room)
+            deal(first)
+            first.nextVenue()
+            assertEquals(1, first.careerTier)
+            first.save()
+            val resumed = BlackjackViewModel(app)
+            resumed.game.clearBet()
+            resumed.save()
+            assertEquals(751.0, resumed.game.bankroll, 0.0)
+            assertEquals(1, resumed.profile.tables.getValue("BLACKJACK").rounds)
+            assertEquals(mapOf("BLACKJACK" to 1), resumed.profile.marks)
+
+            resumed.toggleCareer()
+            assertEquals(RoomStyle.PUNK, resumed.room)
+            deal(resumed)
+            val back = BlackjackViewModel(app)
+            assertEquals(0, back.careerTier)
+            assertEquals(788.5, back.game.bankroll, 0.0)
+            assertEquals(2, back.profile.tables.getValue("BLACKJACK").rounds)
+            assertEquals(mapOf("BLACKJACK" to 1), back.profile.marks)
+            back.toggleCareer()
+            assertEquals(RoomStyle.VEGAS, back.room)
+            deal(back)
+            assertEquals(826.0, back.game.bankroll, 0.0)
+            assertEquals(3, back.profile.tables.getValue("BLACKJACK").rounds)
+            assertTrue(back.profile.cleared)
+            back.nextVenue()
+
+            val second = BlackjackViewModel(app)
+            assertEquals(2, second.careerTier)
+            assertEquals(RoomStyle.CARNIVAL, second.room)
+            assertTrue(second.profile.marks.isEmpty())
+            second.shootCraps(3, 4)
+            assertFalse(second.canChangeMode)
+            val paid = BlackjackViewModel(app)
+            paid.shootCraps(3, 4)
+            paid.finishCrapsCollection()
+            assertEquals(851.0, paid.game.bankroll, 0.0)
+            assertEquals(1, paid.profile.tables.getValue("CRAPS").rounds)
+            var expected = 851.0
+            repeat(4) {
+                paid.change {
+                    val slots = paid.casino.slots
+                    paid.game.bankroll -= slots.bet
+                    paid.game.bankroll += slots.spin()
+                    expected += slots.returned - slots.bet
+                }
+                paid.save()
+            }
+            val finalModel = BlackjackViewModel(app)
+            assertEquals(expected, finalModel.game.bankroll, 0.0)
+            assertEquals(4, finalModel.profile.tables.getValue("SLOTS").rounds)
+            assertEquals(mapOf("CRAPS" to 1, "SLOTS" to 4), finalModel.profile.marks)
+            assertTrue(finalModel.profile.cleared)
+            finalModel.toggleCareer()
+            assertEquals(RoomStyle.PUNK, finalModel.room)
+        } finally {
+            val reset = BlackjackViewModel(app)
+            reset.startNew()
+            reset.selectRoom(previousRoom)
+            CasinoStore.flush()
+        }
+    }
 }

@@ -43,27 +43,33 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
     val targets = remember(g) { mutableMapOf<Int, Rect>() }
     val drag = remember(g) { SolitaireDragState() }
     var selected by remember(g) { mutableStateOf<SolitairePick?>(null) }
-    var hint by remember(g) { mutableStateOf<Pair<SolitairePick, Int>?>(null) }
+    var advice by remember(g, revision) { mutableStateOf<SolitaireAdvice?>(null) }
+    var continuation by remember(g) { mutableStateOf<Pair<SolitaireSnapshot, List<SolitaireStep>>?>(null) }
+    var showHint by remember(g, revision) { mutableStateOf(false) }
+    val nextStep = advice?.steps?.firstOrNull()
+    val hint = if (showHint) nextStep as? SolitaireStep.Move else null
+    val highlightStock = showHint && nextStep == SolitaireStep.Stock
     var note by remember(g) { mutableStateOf("") }
     var newGame by remember { mutableStateOf(false) }
     var drawChoice by remember { mutableIntStateOf(g.drawCount) }
     var help by remember { mutableStateOf(false) }
     var finishing by remember(g) { mutableStateOf(false) }
-    var progress by remember(g) { mutableStateOf(SolitaireProgress.UNKNOWN) }
-    var checking by remember(g) { mutableStateOf(true) }
+    val progress = advice?.progress
+    val checking = advice == null
     var noMoves by remember(g) { mutableStateOf(false) }
     var warned by remember(g) { mutableStateOf(false) }
     val stuck=progress==SolitaireProgress.BLOCKED&&!g.won
     val celebration=remember(g) { Animatable(if(g.won)1f else 0f) }
     var hadWon by remember(g) { mutableStateOf(g.won) }
     LaunchedEffect(g,revision) {
-        checking=true
-        val snapshot=g.snapshot()
-        progress=withContext(Dispatchers.Default) { solitaireProgress(snapshot,g.drawCount) }
-        checking=false
-        if(progress==SolitaireProgress.BLOCKED&&!warned) {
+        val snapshot = g.snapshot()
+        val remaining = continuation?.takeIf { it.first == snapshot }?.second
+        val result = if (!remaining.isNullOrEmpty()) SolitaireAdvice(SolitaireProgress.AVAILABLE, remaining)
+            else withContext(Dispatchers.Default) { solitaireAdvice(snapshot, g.drawCount) }
+        advice = result
+        if (result.progress == SolitaireProgress.BLOCKED && !warned) {
             warned=true;noMoves=true;audio?.play(CasinoSound.LOSE)
-        } else if(progress==SolitaireProgress.AVAILABLE)warned=false
+        } else if(result.progress==SolitaireProgress.AVAILABLE)warned=false
     }
     LaunchedEffect(g,g.won) {
         if(g.won&&!hadWon) {
@@ -74,25 +80,49 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
         }
     }
     fun reward() { if (g.won && !g.rewarded) { g.rewarded = true; model.game.bankroll += 100 } }
+    // Keep the rest of a useful reversal or draw sequence only while the
+    // player follows it. A different board (including Undo) gets a fresh search.
+    fun continued(step: SolitaireStep) {
+        val steps = advice?.steps.orEmpty()
+        continuation = if (steps.size > 1 && steps.first() == step) g.snapshot() to steps.drop(1) else null
+        selected = null
+        showHint = false
+        note = ""
+    }
+    fun undo() {
+        model.change { g.undo() }
+        continuation = null
+        selected = null
+        showHint = false
+        note = ""
+        audio?.play(CasinoSound.CARD)
+    }
     fun move(pick: SolitairePick, dest: Int) {
         if (finishing) return
         model.change {
-            if (g.move(pick, dest)) { audio?.play(if(dest>=7) CasinoSound.CARD_PLACE else CasinoSound.CARD);selected = null; hint = null; note = ""; reward() }
+            if (g.move(pick, dest)) { audio?.play(if(dest>=7) CasinoSound.CARD_PLACE else CasinoSound.CARD);continued(SolitaireStep.Move(pick, dest)); reward() }
             else {audio?.play(CasinoSound.INVALID,.3f);note = if(dest>=7) "Foundations build up by suit, starting with an ace." else "Use the opposite colour, one rank higher. Empty columns take kings."}
         }
     }
     fun select(p: SolitairePick) {
         if (finishing) return
         audio?.play(CasinoSound.TAP,.55f)
+        if (hint != null && p == hint.pick) { move(p, hint.dest); return }
         val previous = selected
         if (previous != null && previous.pile != p.pile) { move(previous, p.pile); return }
         val dest = ((7..10).toList() + (0..6).toList()).firstOrNull {
             g.legal(p, it) && !(it < 7 && g.columns[it].isEmpty() && p.pile in 0..6 && p.index == 0)
         }
-        if (dest != null) move(p, dest) else { selected = if (selected == p) null else p; hint = null }
+        if (dest != null) move(p, dest) else { selected = if (selected == p) null else p; showHint = false }
     }
     fun draw() {
-        if (!finishing) { model.change { val recycle=g.stock.isEmpty(); if(g.draw())audio?.play(if(recycle) CasinoSound.SHUFFLE else CasinoSound.CARD_DRAW) }; selected = null; hint = null; note = "" }
+        if (!finishing) model.change {
+            val recycle = g.stock.isEmpty()
+            if (g.draw()) {
+                continued(SolitaireStep.Stock)
+                audio?.play(if (recycle) CasinoSound.SHUFFLE else CasinoSound.CARD_DRAW)
+            }
+        }
     }
     LaunchedEffect(finishing) {
         if (finishing) {
@@ -113,16 +143,15 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
             stuck -> "No moves can advance this deal. Undo or start a new deal."
             note.isNotEmpty() -> note
             progress==SolitaireProgress.UNKNOWN -> "No clear progress found. Try Hint or Undo; this deal may be blocked."
-            g.hint()!=null -> "Move available. Tap a card, drag a stack, or use Hint."
-            g.stock.isNotEmpty() -> "No move on the table. Draw from the stock to continue."
-            g.waste.isNotEmpty() -> "Recycle the stock to look for the next move."
-            else -> "Try moving a foundation card back to the table. Use Undo if needed."
+            nextStep is SolitaireStep.Move -> "Move available. Tap a card, drag a stack, or use Hint."
+            g.stock.isNotEmpty() -> "Draw from the stock to reach a playable card."
+            else -> "Recycle the stock to reach a playable card."
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             Text("DRAW ${g.drawCount} · ${g.moves} MOVES", color=model.room.accent, fontSize=11.sp, modifier=if(compact) Modifier.width(125.dp) else Modifier.weight(1f))
             if(compact) Text(status,color=Color.White,fontSize=11.sp,modifier=Modifier.weight(1f)
                 .semantics { liveRegion=LiveRegionMode.Polite }.testTag(if(stuck) "solitaire-stuck" else "solitaire-status"))
-            TextButton(onClick={model.settings.set("leftHanded",!leftHanded);selected=null;hint=null},
+            TextButton(onClick={model.settings.set("leftHanded",!leftHanded);selected=null;showHint=false;note=""},
                 modifier=Modifier.testTag("sol-handedness"), contentPadding=PaddingValues(horizontal=8.dp)) {
                 Text(if(leftHanded) "LEFT HAND" else "RIGHT HAND", fontSize=11.sp)
             }
@@ -146,9 +175,9 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
             val tableauY = top + cardH + 18.dp
             val available = maxHeight - tableauY - 12.dp
             fun topX(slot:Int)=left+(cardW+gap)*(if(leftHanded) 6-slot else slot)
-            fun outlined(p: SolitairePick) = p == selected || p == hint?.first
+            fun outlined(p: SolitairePick) = p == selected || p == hint?.pick
             fun border(on: Boolean) = if (on) Modifier.border(2.dp, model.room.accent, RoundedCornerShape(5.dp)) else Modifier
-            Box(Modifier.offset(topX(6), top).size(cardW, cardH).testTag("sol-stock")
+            Box(Modifier.offset(topX(6), top).size(cardW, cardH).testTag("sol-stock").then(border(highlightStock))
                 .semantics { contentDescription = if (board.stock.isEmpty()) "Recycle stock" else "Draw ${g.drawCount}; ${board.stock.size} cards left" }
                 .clickable(enabled = !finishing && !g.won) { draw() }) {
                 if (board.stock.isNotEmpty()) CardView("?", cardW, cardH) else SolitaireSlot("↻", cardW, cardH)
@@ -174,9 +203,10 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
                     .zIndex(if (drag.pick?.pile == f + 7) 40f else 0f).testTag("sol-foundation-$f")
                     .onGloballyPositioned { targets[f + 7] = it.boundsInRoot() }
                     .solitaireDrag(drag, board.foundations[f].isNotEmpty() && !finishing, p, targets) { move(p, it) }
-                    .then(border(outlined(p) || hint?.second == f + 7)).clickable(enabled = !finishing) {
+                    .then(border(outlined(p) || hint?.dest == f + 7)).clickable(enabled = !finishing) {
                         audio?.play(CasinoSound.TAP,.55f)
-                        selected?.let { move(it, f + 7) } ?: run { if (board.foundations[f].isNotEmpty()) selected = p }
+                        if (hint != null && hint.pick == p) move(p, hint.dest)
+                        else selected?.let { move(it, f + 7) } ?: run { if (board.foundations[f].isNotEmpty()) selected = p }
                     }) {
                     if(g.won) SolitaireSlot("A",cardW,cardH)
                     else board.foundations[f].lastOrNull()?.let { CardView(it.toString(), cardW, cardH) } ?: SolitaireSlot("A", cardW, cardH)
@@ -195,7 +225,7 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
                 Box(Modifier.offset(left + (cardW + gap) * c, tableauY).width(cardW).height(available)
                     .zIndex(if (drag.pick?.pile == c) 50f else 0f).testTag("sol-column-$c")
                     .onGloballyPositioned { targets[c] = it.boundsInRoot() }
-                    .then(border(hint?.second == c))) {
+                    .then(border(hint?.dest == c))) {
                     if (pile.isEmpty()) Box(Modifier.clickable(enabled = !finishing) { selected?.let { move(it, c) } }) { SolitaireSlot("K", cardW, cardH) }
                     pile.forEachIndexed { i, card ->
                         val p = SolitairePick(c, i)
@@ -233,22 +263,38 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
         }
         CompositionLocalProvider(LocalLayoutDirection provides if(leftHanded) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Row(Modifier.fillMaxWidth().height(52.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { model.change { g.undo() };audio?.play(CasinoSound.CARD); selected = null; hint = null; note = "" }, enabled = g.canUndo && !finishing, modifier = Modifier.weight(1f).testTag("sol-undo"), contentPadding = PaddingValues(0.dp)) { Text("↶ UNDO", fontSize = 11.sp) }
+            TextButton(onClick = { undo() }, enabled = g.canUndo && !finishing, modifier = Modifier.weight(1f).testTag("sol-undo"), contentPadding = PaddingValues(0.dp)) { Text("↶ UNDO", fontSize = 11.sp) }
             TextButton(onClick = {
                 audio?.play(CasinoSound.CLICK)
-                hint = g.hint(); selected = hint?.first
-                note = if(hint!=null) "Move the highlighted card to the highlighted pile." else if(stuck) "No moves remain. Undo or start a new deal." else if(progress==SolitaireProgress.UNKNOWN) "No direct hint found. Try Undo or a new deal." else if(g.stock.isNotEmpty()) "Tap DRAW to continue through the stock." else if(g.waste.isNotEmpty()) "Tap RECYCLE to go through the stock again." else "Try returning a foundation card to the table."
-            }, enabled = !g.won && !finishing, modifier = Modifier.weight(1f).testTag("sol-hint"), contentPadding = PaddingValues(0.dp)) { Text("◇ HINT", fontSize = 11.sp) }
+                showHint = true
+                selected = (nextStep as? SolitaireStep.Move)?.pick
+                note = when (nextStep) {
+                    is SolitaireStep.Move -> {
+                        val card = g.cards(nextStep.pick).firstOrNull()
+                        val target = if (nextStep.dest < 7) "column ${nextStep.dest + 1}" else "the highlighted foundation"
+                        val reason = when {
+                            nextStep.pick.pile >= 7 -> " to open a move"
+                            nextStep.pick.pile in 0..6 && nextStep.pick.index > 0 &&
+                                g.hidden[nextStep.pick.pile] == nextStep.pick.index -> " to uncover a card"
+                            else -> ""
+                        }
+                        "Move $card to $target$reason."
+                    }
+                    SolitaireStep.Stock -> if (g.stock.isEmpty()) "Tap RECYCLE, then draw from the stock."
+                        else "Tap DRAW to reach a playable card."
+                    null -> if (stuck) "No moves remain. Undo or start a new deal." else "No clear hint found. Try Undo."
+                }
+            }, enabled = !checking && !g.won && !finishing, modifier = Modifier.weight(1f).testTag("sol-hint"), contentPadding = PaddingValues(0.dp)) { Text("◇ HINT", fontSize = 11.sp) }
             TextButton(onClick = { audio?.play(CasinoSound.CLICK);drawChoice = g.drawCount; newGame = true }, enabled = !finishing, modifier = Modifier.weight(1f).testTag("sol-new"), contentPadding = PaddingValues(0.dp)) { Text("+ NEW", fontSize = 11.sp) }
             if (g.canAutoFinish && !g.won) Button(onClick = { finishing = true }, enabled = !finishing, modifier = Modifier.weight(1.2f).testTag("sol-finish"), contentPadding = PaddingValues(0.dp)) { Text("FINISH", fontSize = 11.sp) }
-            else Button(onClick = { draw() },enabled=!finishing&&!g.won,modifier=Modifier.weight(1.2f).testTag("sol-draw"),contentPadding=PaddingValues(0.dp)) { Text(if(g.stock.isEmpty())"RECYCLE" else "DRAW",fontSize=11.sp) }
+            else Button(onClick = { draw() },enabled=!finishing&&!g.won,modifier=Modifier.weight(1.2f).testTag("sol-draw").then(if (highlightStock) Modifier.border(2.dp, model.room.accent, ButtonDefaults.shape) else Modifier),contentPadding=PaddingValues(0.dp)) { Text(if(g.stock.isEmpty())"RECYCLE" else "DRAW",fontSize=11.sp) }
         }
     }
     }
     if(noMoves)AlertDialog(onDismissRequest={noMoves=false},modifier=Modifier.testTag("sol-no-moves-dialog"),
         title={Text("No moves left")},text={Text("No remaining move can reveal a card or advance this deal. Undo a move or start a new deal.")},
         confirmButton={TextButton(onClick={noMoves=false;drawChoice=g.drawCount;newGame=true}){Text("NEW DEAL")}},
-        dismissButton={TextButton(onClick={noMoves=false;if(g.canUndo){model.change{g.undo()};audio?.play(CasinoSound.CARD)}}){Text(if(g.canUndo)"UNDO" else "CLOSE")}})
+        dismissButton={TextButton(onClick={noMoves=false;if(g.canUndo) undo()}){Text(if(g.canUndo)"UNDO" else "CLOSE")}})
     if (newGame) AlertDialog(onDismissRequest = { newGame = false }, title = { Text("New deal?") }, text = {
         Column {
             Text("Replace this layout?")
@@ -259,7 +305,7 @@ internal fun SolitaireScreen(model: BlackjackViewModel, onBack: () -> Unit) {
     }, confirmButton = { TextButton(onClick = { model.change { model.casino.solitaire = SolitaireGame(drawChoice) };audio?.play(CasinoSound.SHUFFLE); newGame = false }) { Text("DEAL NEW") } },
         dismissButton = { TextButton(onClick = { newGame = false }) { Text("CANCEL") } })
     if (help) AlertDialog(onDismissRequest = { help = false }, title = { Text("Klondike") }, text = {
-        Text("Tap a card for a legal move, or drag a card and every card below it to another pile.\n\nBuild down in alternating colours. Empty columns take kings. The four top piles build up from ace to king by suit. Use DRAW or tap the stock. Tap LEFT HAND / RIGHT HAND above the table to switch sides; your choice is saved. RECYCLE returns the waste to the stock.\n\nUndo reverses a move. Hint lights the source and destination. New lets you choose draw-one or draw-three. Finish appears when every remaining card is exposed. A completed deal awards 100 virtual chips once.")
+        Text("Tap a card for a legal move, or drag a card and every card below it to another pile.\n\nBuild down in alternating colours. Empty columns take kings. The four top piles build up from ace to king by suit. Use DRAW or tap the stock. Tap LEFT HAND / RIGHT HAND above the table to switch sides; your choice is saved. RECYCLE returns the waste to the stock.\n\nUndo reverses a move. Hint highlights a move or the stock. Tap the highlighted card to follow the hint. New lets you choose draw-one or draw-three. Finish appears when every remaining card is exposed. A completed deal awards 100 virtual chips once.")
     }, confirmButton = { TextButton(onClick = { help = false }) { Text("CLOSE") } })
 }
 

@@ -26,6 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,7 +48,7 @@ internal fun CrapsScreen(model: BlackjackViewModel, onBack: () -> Unit) {
     val throwProgress = remember { Animatable(0f) }
     val collection = remember { Animatable(0f) }
     val busy = rolling || game.winner != CrapsWinner.NONE
-    val canShoot = !busy && (game.active || model.game.bankroll >= game.bet)
+    val canShoot = !busy && !(game.active && game.opponentShooter) && (game.active || model.game.bankroll >= game.bet)
     val shoot: () -> Unit = {
         if (canShoot && model.beginCrapsHand()) rolling = true
     }
@@ -67,6 +69,7 @@ internal fun CrapsScreen(model: BlackjackViewModel, onBack: () -> Unit) {
             model.shootCraps()
             throwProgress.animateTo(1f, tween(180))
             rolling = false
+            throwProgress.snapTo(0f)
         }
     }
     LaunchedEffect(rolling, game.active, game.opponentShooter, game.winner) {
@@ -83,6 +86,7 @@ internal fun CrapsScreen(model: BlackjackViewModel, onBack: () -> Unit) {
             audio?.play(CasinoSound.MONEY)
             collection.animateTo(1f, tween(840, easing = LinearEasing))
             model.finishCrapsCollection()
+            collection.snapTo(0f)
         }
     }
 
@@ -123,8 +127,22 @@ private fun ColumnScope.CrapsControls(model: BlackjackViewModel, rolling: Boolea
     val game = model.craps
     var help by remember { mutableStateOf(false) }
     val audio=LocalCasinoAudio.current
-    Text(when { rolling -> ""; game.winner == CrapsWinner.PLAYER -> "YOU WIN"; game.winner == CrapsWinner.OPPONENT -> "HAND LOST"; game.active -> "${game.dieOne + game.dieTwo} · POINT ${game.point}"; else -> "" }, color = Color(0xFFF5E8D1), fontSize = 14.sp,
-        modifier = Modifier.fillMaxWidth().testTag("craps-message"), textAlign = TextAlign.Center)
+    val total = game.dieOne + game.dieTwo
+    val point = game.point
+    val status = when {
+        rolling && point == 0 -> "Come-out roll…"
+        rolling -> if (game.opponentShooter) "You need 7 before $point" else "Make $point before 7"
+        game.winner == CrapsWinner.PLAYER -> "$total · YOU WIN  +$" + game.bet
+        game.winner == CrapsWinner.OPPONENT -> "$total · HAND LOST  −$" + game.bet
+        game.active && point > 0 -> if (game.opponentShooter) "Rolled $total · You need 7 before $point"
+            else "Rolled $total · Make $point before 7"
+        !game.active && model.game.bankroll < game.bet -> if (model.game.bankroll < 10) "Refill to play" else "Choose a smaller bill"
+        game.opponentShooter -> "You win on 2, 3 or 12"
+        else -> "You win on 7 or 11"
+    }
+    Text(status, color = Color(0xFFF5E8D1), fontSize = 14.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+            .testTag("craps-message"), textAlign = TextAlign.Center)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(10, 25, 50, 100).forEach { amount ->
             OutlinedButton(
@@ -141,9 +159,9 @@ private fun ColumnScope.CrapsControls(model: BlackjackViewModel, rolling: Boolea
         Text(when {
             rolling -> "ROLLING…"
             game.winner != CrapsWinner.NONE -> "COLLECTING…"
-            game.opponentShooter && game.active -> "OPPONENT · POINT " + game.point
+            game.opponentShooter && game.active -> "OPPONENT ROLLING NEXT"
             game.opponentShooter -> "OPPONENT ROLLS · $" + game.bet
-            game.active -> "ROLL · POINT " + game.point
+            game.active && game.point > 0 -> "ROLL · POINT " + game.point
             else -> "ROLL · $" + game.bet
         }, fontSize = 13.sp, fontWeight = FontWeight.Black)
     }
@@ -176,14 +194,20 @@ private fun CrapsScene(model: BlackjackViewModel, rolling: Boolean, throwProgres
         val opponentThrowing = game.opponentShooter && !collecting && (!rolling || throwProgress < .50f)
         val opponentHandWidth = minOf(maxWidth * .28f, maxHeight * .27f)
         val opponentHandHeight = opponentHandWidth * 4f / 3f
-        val opponentHandTop = 5.dp + opponentHeight * .24f
-        val opponentPalmY = opponentHandTop + opponentHandHeight * .82f
+        val windup = if (rolling) smoothTravel(throwProgress / .31f) else 0f
+        val release = if (rolling) smoothTravel((throwProgress - .31f) / .15f) else 0f
+        val recoil = if (rolling) smoothTravel((throwProgress - .46f) / .30f) else 0f
+        val shake = if (rolling) sin(throwProgress * 70f) * (1f - release) else 0f
+        val opponentHandTop = 5.dp + opponentHeight * .24f +
+            maxHeight * (-.035f * windup + .065f * release)
+        val opponentPalmY = opponentHandTop + opponentHandHeight * .70f
         // The opponent reaches from the lower torso and receives the pot there.
         // Perspective shrinks the hand and bills together as they move away.
-        val travel = if (direction < 0) maxHeight * .52f - (5.dp + opponentHeight * 1.35f)
-            else maxHeight * .52f + handHeight
+        val travel = if (direction < 0) maxHeight * .52f - (5.dp + opponentHeight * .84f)
+            else maxHeight * .52f + handHeight * .47f
         val billDistance = if (collecting) collectionBillDistance(collection) else 0f
         val handDistance = collectionHandDistance(collection)
+        val pullX = maxWidth * (if (direction < 0) -.105f else .055f)
         val handScale = if (direction < 0) 1f - .66f * handDistance else 1f
         val billScale = if (direction < 0) 1f - .66f * billDistance else 1f
         Column(Modifier.align(Alignment.TopCenter).padding(top = 5.dp),
@@ -191,35 +215,16 @@ private fun CrapsScene(model: BlackjackViewModel, rolling: Boolean, throwProgres
             CrapsOpponent(model.room, game.winner, Modifier.size(opponentHeight, opponentHeight), opponentThrowing)
 
         }
-        Text(if (game.point == 0) { if(game.opponentShooter) "OPPONENT ROLLS" else "YOUR ROLL" } else "POINT " + game.point,
-            color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black,
-            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
-                .background(Color(0xCC211B16), RoundedCornerShape(7.dp)).padding(7.dp))
+        val badge = if (game.point != 0) "POINT " + game.point
+            else if (game.opponentShooter) "THEIR ROLL" else "YOUR ROLL"
+        Text(badge, color = if (game.point != 0) Color(0xFFFFE19E) else Color.White,
+            fontSize = if (game.point != 0) 17.sp else 13.sp, fontWeight = FontWeight.Black,
+            modifier = Modifier.align(Alignment.TopStart).padding(9.dp)
+                .background(Color(0xF0211B16), RoundedCornerShape(7.dp))
+                .border(1.dp, model.room.accent, RoundedCornerShape(7.dp)).padding(7.dp))
 
-        Canvas(Modifier.fillMaxSize().semantics {
-            contentDescription = "Dice showing " + game.dieOne + " and " + game.dieTwo
-        }.testTag("craps-dice")) {
-            val flight = ((throwProgress - .46f) / .44f).coerceIn(0f, 1f)
-            val airborne = rolling && throwProgress in .46f.. .90f
-            val landingY = size.height * .44f
-            val startY = if(game.opponentShooter) opponentPalmY.toPx() else size.height * .87f
-            val y = if (airborne) startY + (landingY - startY) * flight - sin(flight * PI).toFloat() * size.height * .14f else landingY
-            if ((!rolling && !opponentThrowing) || (rolling && throwProgress >= .46f)) {
-                repeat(2) { i ->
-                    val landingX = size.width * (if (i == 0) .39f else .63f)
-                    val startX = size.width * (if(i==0) .465f else .535f)
-                    val x = if(airborne&&game.opponentShooter) startX+(landingX-startX)*flight else landingX
-                    val side = min(size.width * .145f, size.height * .145f) *
-                        if(airborne&&game.opponentShooter) .38f+.62f*flight else 1f
-                    val value = if (airborne) ((throwProgress * 40).toInt() + i * 3) % 6 + 1
-                        else if (i == 0) game.dieOne else game.dieTwo
-                    drawDie(value, Offset(x, y + i * side * .13f), side,
-                        if (airborne) flight * (if (i == 0) 570f else -650f) else if (i == 0) -13f else 17f)
-                }
-            }
-        }
-        Canvas(Modifier.align(Alignment.Center).offset(y = potY + travel * direction * billDistance)
-            .size(maxWidth * .64f, maxHeight * .23f).graphicsLayer { scaleX = billScale; scaleY = billScale }.testTag("craps-money-pile")
+        Canvas(Modifier.align(Alignment.Center).offset(x = pullX * billDistance, y = potY + travel * direction * billDistance)
+            .size(maxWidth * .64f, maxHeight * .23f).graphicsLayer { scaleX = billScale; scaleY = billScale; rotationZ = direction * billDistance * 8f }.testTag("craps-money-pile")
             .semantics {
                 contentDescription = "Central pile of $" + centerPot + " in virtual American bills"
                 stateDescription = if (billDistance == 0f) "Centered" else if (direction < 0) "Moving to opponent" else "Moving to player"
@@ -241,19 +246,53 @@ private fun CrapsScene(model: BlackjackViewModel, rolling: Boolean, throwProgres
                 }
             }
         }
+        // Project the cast shadow onto the pavement independently of each die.
+        // The actual rolled faces replace the tumbling faces for the final bounce.
+        Canvas(Modifier.fillMaxSize().semantics {
+            contentDescription = when {
+                rolling -> "Dice rolling"
+                game.rolls == 0 -> "Ready to roll"
+                else -> "Dice showing " + game.dieOne + " and " + game.dieTwo
+            }
+        }.testTag("craps-dice")) {
+            val airborne = rolling && throwProgress >= .46f
+            if (airborne || (!rolling && game.rolls > 0 && !opponentThrowing)) {
+                val t = if (airborne) ((throwProgress - .46f) / .54f).coerceIn(0f, 1f) else 1f
+                val startY = if (game.opponentShooter) opponentPalmY.toPx()
+                    else size.height - handHeight.toPx() * .67f + 18.dp.toPx() - size.height * .065f
+                repeat(2) { i ->
+                    val motion = dieFlight(t, i)
+                    val sideSign = if (i == 0) -1f else 1f
+                    val x = size.width * (.5f + sideSign * (.035f + .085f * motion.travel))
+                    val landingY = size.height * (if (i == 0) .356f else .37f)
+                    val groundY = startY + (landingY - startY) * motion.travel
+                    val lift = motion.lift * size.height * (if (game.opponentShooter) .09f else .145f)
+                    val startSize = if (game.opponentShooter) .056f else .074f
+                    val side = size.width * (startSize + (.128f - startSize) * motion.travel + motion.lift * .016f)
+                    val value = if (airborne && throwProgress < .90f) ((t * 15).toInt() + i * 3) % 6 + 1
+                        else if (i == 0) game.dieOne else game.dieTwo
+                    drawDie(value, Offset(x, groundY - lift), side, motion.angle, lift, motion.lift)
+                }
+            }
+        }
         if (centerPot > 0 && billDistance == 0f) {
             Text("$" + centerPot, color = Color(0xFFFFE9B0),
-                fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.Center).offset(y = potY + maxHeight * .14f)
                     .background(Color.Black.copy(alpha = .76f), RoundedCornerShape(5.dp)).padding(5.dp))
         }
         if (collecting) {
-            val frame = if (collection < .48f) 1 else if (collection < .60f) 0 else 2
+            val frame = when {
+                collection < .44f -> 7
+                collection < .52f -> 0
+                collection < .59f -> 1
+                else -> 2
+            }
             val collectorY = potY + travel * direction * handDistance - if (direction < 0) handHeight * .30f * handScale else 0.dp
             val collectorModifier = Modifier.align(Alignment.Center)
-                .offset(y = collectorY)
+                .offset(x = pullX * handDistance, y = collectorY)
                 .size(handWidth, handHeight)
-                .graphicsLayer { scaleX = handScale; scaleY = handScale }
+                .graphicsLayer { scaleX = handScale; scaleY = handScale; rotationZ = direction * handDistance * 8f }
                 .testTag("craps-collector").semantics {
                     contentDescription = if (direction < 0) "Opponent hand collecting the money" else "Player hand collecting the money"
                     stateDescription = if (direction < 0) "Opponent: ${model.room.id}" else "Player: tattooed hand"
@@ -264,7 +303,7 @@ private fun CrapsScene(model: BlackjackViewModel, rolling: Boolean, throwProgres
                 val handTop = maxHeight / 2 + collectorY - drawnHeight / 2
                 // The arm starts at the exact cut line in the matching body pose.
                 // One continuous piece of artwork connects that line to the pot.
-                OpponentHand(model.room, collection >= .48f, (maxWidth-drawnWidth)/2, handTop,
+                OpponentHand(model.room, collection >= .48f, (maxWidth-drawnWidth)/2 + pullX * handDistance, handTop,
                     drawnWidth, drawnHeight, (maxWidth-opponentHeight)/2,
                     5.dp + opponentHeight * .50f,
                     opponentHeight * if (model.room == RoomStyle.WEST) .44f else .39f,
@@ -273,11 +312,18 @@ private fun CrapsScene(model: BlackjackViewModel, rolling: Boolean, throwProgres
                     })
             } else HandSprite(hands, frame, collectorModifier)
         }
-        val shake = if (rolling && throwProgress < .46f) sin(throwProgress * 70f) else 0f
-        val frame = if (rolling && throwProgress >= .46f) 7 else 2
+        val frame = when {
+            !rolling || throwProgress < .38f -> 2
+            throwProgress < .43f -> 1
+            throwProgress < .46f -> 5
+            throwProgress < .75f -> 7
+            throwProgress < .86f -> 0
+            else -> 2
+        }
+        val handTravel = maxHeight * (.05f * windup - .115f * release + .065f * recoil)
         if(!game.opponentShooter) HandSprite(hands, frame, Modifier.align(Alignment.BottomCenter)
-            .offset(x = (shake * 6).dp, y = if (collecting) handHeight else 18.dp)
-            .size(handWidth, handHeight).rotate(shake * 11f)
+            .offset(x = (shake * 6).dp, y = if (collecting) handHeight else 18.dp + handTravel)
+            .size(handWidth, handHeight).rotate(shake * 9f + 8f * (windup - release))
             .testTag("craps-hand").semantics { contentDescription = "Tattooed hand holding dice; tap to roll" }
             .clickable(enabled = canShoot, onClick = shoot))
         if(opponentThrowing) {
@@ -333,8 +379,10 @@ private fun CrapsOpponent(room: RoomStyle, winner: CrapsWinner, modifier: Modifi
     }
 }
 
-private fun DrawScope.drawDie(value: Int, center: Offset, side: Float, angle: Float) {
-    drawOval(Color.Black.copy(alpha = .6f), center + Offset(-side * .55f, side * .35f), Size(side * 1.2f, side * .35f))
+private fun DrawScope.drawDie(value: Int, center: Offset, side: Float, angle: Float,
+    lift: Float = 0f, heightFraction: Float = 0f) {
+    drawOval(Color.Black.copy(alpha = .58f - .40f * heightFraction),
+        center + Offset(-side * .55f, side * .35f + lift), Size(side * 1.2f, side * .35f))
     rotate(angle, center) {
         val top = center - Offset(side / 2, side / 2)
         drawRoundRect(Color(0xFF766851), top + Offset(2.dp.toPx(), 5.dp.toPx()), Size(side, side), CornerRadius(side * .13f))
@@ -416,7 +464,7 @@ private fun OpponentHand(room: RoomStyle, gripping: Boolean, handLeft: Dp, handT
             val target=ArmPoint(handLeft.toPx()+handWidth.toPx()*.50f,
                 handTop.toPx()+handHeight.toPx()*.70f)
             val cut=(bitmap.height*.55f).roundToInt()
-            val scale=size.height*.36f/bitmap.height
+            val scale=size.height*.39f/bitmap.height
             val upper=cut*scale
             val lower=(bitmap.height-cut)*scale
             val pose=rigidArmPose(shoulder,target,upper,lower)

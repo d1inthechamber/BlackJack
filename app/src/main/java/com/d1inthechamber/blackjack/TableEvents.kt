@@ -11,7 +11,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -20,28 +24,35 @@ import kotlin.math.sin
 
 @Composable
 fun TableEventOverlay(game: BlackjackState) {
+    val room = LocalRoomStyle.current
+    val animate = LocalCasinoSettings.current.ambience
     var visible by remember(game) { mutableStateOf(false) }
     var headline by remember(game) { mutableStateOf("") }
     var net by remember(game) { mutableStateOf("") }
-    LaunchedEffect(game, game.roundNumber, game.finished, game.shuffling) {
+    var quote by remember(game) { mutableStateOf("") }
+    LaunchedEffect(game, game.roundNumber, game.finished, game.shuffling, room) {
         visible = false
         if (game.finished && !game.shuffling) {
-            headline = game.message.uppercase()
-            net = game.lastRound?.let { "ROUND NET  ${if (it.net > 0) "+" else ""}${formatChips(it.net)} CHIPS" } ?: ""
+            val summary = game.lastRound ?: return@LaunchedEffect
+            headline = roundHeadline(summary).uppercase()
+            net = roundNetLabel(summary)
+            quote = dealerLine(room, summary, game.roundNumber)
             visible = true
-            delay(2300)
+            delay(2900)
             visible = false
         }
     }
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
         AnimatedVisibility(visible,
-            enter=slideInHorizontally(tween(480),initialOffsetX={-it})+fadeIn(tween(200)),
-            exit=slideOutHorizontally(tween(400),targetOffsetX={it})+fadeOut(tween(300))) {
+            enter=if (animate) slideInHorizontally(tween(320),initialOffsetX={-it})+fadeIn(tween(170)) else EnterTransition.None,
+            exit=if (animate) fadeOut(tween(180)) else ExitTransition.None) {
             Column(Modifier.fillMaxWidth().background(Color(0xF0201810))
-                .border(1.dp,Color(0xFFA98C51)).padding(vertical=22.dp,horizontal=16.dp),
+                .border(1.dp,room.accent).padding(vertical=12.dp,horizontal=12.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 horizontalAlignment=Alignment.CenterHorizontally) {
-                Text(headline,color=Color(0xFFE1CB91),fontSize=25.sp,fontWeight=FontWeight.Black,textAlign=TextAlign.Center)
-                Text(net,color=Color(0xFFBEB29A),fontSize=12.sp)
+                Text(net,color=room.accent,fontSize=21.sp,fontWeight=FontWeight.Black,textAlign=TextAlign.Center)
+                Text(headline,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center)
+                Text("“$quote”",color=Color(0xFFE7DAC5),fontSize=14.sp,fontStyle=FontStyle.Italic,textAlign=TextAlign.Center)
             }
         }
         if(game.shuffling) {

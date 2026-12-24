@@ -144,7 +144,7 @@ class BlackjackState(internal val deck: CardShoe = Deck()) {
     var shuffling by mutableStateOf(false)
     var roundNumber by mutableIntStateOf(0)
 
-    var lastRound by mutableStateOf<RoundSummary?>(null)
+    var lastRound by mutableStateOf<RoundSummary?>(null, referentialEqualityPolicy())
     var bankroll by mutableDoubleStateOf(1000.0)
     var bet by mutableIntStateOf(0)
     var dealer by mutableStateOf(listOf<Card>())
@@ -266,17 +266,7 @@ class BlackjackState(internal val deck: CardShoe = Deck()) {
         val summary = summarizeRound(hands, dealer)
         lastRound = summary
         bankroll += summary.returned
-        val results = summary.hands.map { it.result }
-        val wins = results.count { it == HandResult.WIN || it == HandResult.BLACKJACK }
-        val pushes = results.count { it == HandResult.PUSH }
-        message = when {
-            results.any { it == HandResult.BLACKJACK } -> "BLACKJACK! 3:2 payout"
-            score(dealer) > 21 && wins > 0 -> "DEALER BUSTS — YOU WIN!"
-            wins > 0 -> if (hands.size > 1) "$wins hand${if (wins == 1) "" else "s"} won!" else "You win!"
-            pushes > 0 -> "Push — bet returned"
-            hands.all { it.total() > 21 } -> "Player busts"
-            else -> "Dealer wins"
-        }
+        message = roundHeadline(summary)
         finished = true
         inRound = false
         dealing = false
@@ -304,7 +294,11 @@ class BlackjackViewModel(application: android.app.Application) : androidx.lifecy
     private val roomPreferences = RoomPreferences(application)
     var room by mutableStateOf(roomPreferences.load())
         private set
-    fun selectRoom(value: RoomStyle) { room=value; roomPreferences.save(value) }
+    fun selectRoom(value: RoomStyle) {
+        if (profile.active && value != RoomStyle.entries[profile.stage]) return
+        room=value
+        roomPreferences.save(value)
+    }
     private val store = GameStore(application)
     private val casinoStore = CasinoStore(application)
     private val crapsStore = CrapsStore(application)
@@ -316,11 +310,93 @@ class BlackjackViewModel(application: android.app.Application) : androidx.lifecy
         private set
     var game by mutableStateOf(archive?.blackjack?.restore() ?: store.load() ?: BlackjackState())
     var hasSaved by mutableStateOf(archive != null || store.exists())
-    init { attach() }
-    private fun attach() { game.onChanged = { save() } }
-    fun save() { casinoStore.save(game,casino,craps); hasSaved = true; revision++ }
-    fun startNew() { casino=CasinoState(); craps=CrapsGame(); game = BlackjackState(); attach(); save() }
-    internal fun change(action:()->Unit) { action(); save() }
+    internal var profile by mutableStateOf(session?.profile ?: FloorProfile())
+        private set
+    internal val careerTier get() = if (profile.active) profile.stage + 1 else 0
+    internal val canChangeMode get() = !game.inRound && !game.shuffling && !casino.poker.active &&
+        !craps.active && craps.winner == CrapsWinner.NONE
+    init {
+        if (profile.active) room=RoomStyle.entries[profile.stage]
+        attach()
+    }
+    private fun attach() {
+        var lastSummary = game.lastRound
+        game.onChanged = {
+            val summary = game.lastRound
+            if (summary != null && summary !== lastSummary) {
+                profile = profile.result("BLACKJACK", summary.net)
+                lastSummary = summary
+            }
+            // A suspended app saves immediately in onStop. In uninterrupted play we
+            // need the paid-in snapshot and the final deal, not each animation beat.
+            if (game.dealing && game.dealStep in 2..4) revision++ else save()
+        }
+    }
+    fun save() {
+        casinoStore.save(game,casino,craps,profile)
+        hasSaved = true
+        revision++
+    }
+    fun startNew() {
+        val home = profile.freeRoom
+        val leaving = profile.active
+        profile=FloorProfile()
+        if (leaving) selectRoom(RoomStyle.fromId(home))
+        casino=CasinoState()
+        craps=CrapsGame()
+        game = BlackjackState()
+        attach()
+        save()
+    }
+    internal fun toggleCareer() {
+        if (!canChangeMode) return
+        if (profile.active) {
+            profile=profile.copy(active=false)
+            selectRoom(RoomStyle.fromId(profile.freeRoom))
+        } else {
+            profile=profile.copy(active=true,freeRoom=room.id)
+            selectRoom(RoomStyle.entries[profile.stage])
+        }
+        save()
+    }
+    internal fun nextVenue() {
+        if (!canChangeMode || !profile.active || !profile.cleared || profile.champion) return
+        profile=profile.advance()
+        selectRoom(RoomStyle.entries[profile.stage])
+        save()
+    }
+    internal fun change(action:()->Unit) {
+        val spins = casino.slots.spins
+        val wasPlaying = casino.poker.active
+        val oldWinner = craps.winner
+        val deal = casino.solitaire
+        val wasWon = deal.won
+        val covered = deal.hidden.sum()
+        action()
+        if (casino.slots.spins > spins) {
+            profile = profile.result("SLOTS", (casino.slots.returned - casino.slots.bet).toDouble())
+        }
+        if (wasPlaying && !casino.poker.active) {
+            casino.poker.completedNet()?.let { profile = profile.result("POKER", it.toDouble()) }
+        }
+        if (oldWinner == CrapsWinner.NONE && craps.winner != CrapsWinner.NONE) {
+            val net = if (craps.winner == CrapsWinner.PLAYER) craps.bet else -craps.bet
+            profile = profile.result("CRAPS", net.toDouble())
+        }
+        if (casino.solitaire === deal) {
+            if (deal.hidden.sum() < covered) profile = profile.reveal(21 - deal.hidden.sum())
+            if (!wasWon && deal.won) profile = profile.result("SOLITAIRE", 100.0, moves=deal.moves)
+        } else if (!wasWon && deal.moves > 0) {
+            profile = profile.result("SOLITAIRE", 0.0, abandoned=true)
+        }
+        save()
+    }
+    internal fun refillForPoker() {
+        if (!casino.poker.seated && game.bankroll < 100 && !game.inRound && !game.shuffling) {
+            game.bankroll += 1000
+            save()
+        }
+    }
     internal fun refill() { if(!game.inRound && !game.shuffling && game.bankroll<10) { game.bankroll+=1000;save() } }
     internal fun enter(name:String) { casino.lastGame=name;save() }
     internal fun setCrapsBet(amount:Int) = change { craps.setBet(amount) }
@@ -351,7 +427,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { GameRoot(gameViewModel) }
     }
-    override fun onStop() { gameViewModel.save(); super.onStop() }
+    override fun onStop() { gameViewModel.save(); CasinoStore.flush(); super.onStop() }
 }
 
 @Composable
