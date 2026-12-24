@@ -45,6 +45,7 @@ internal fun CasinoFloor(model: BlackjackViewModel, enter: (String) -> Unit, ope
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
             listOf(midnight.copy(alpha=.80f), Color.Black.copy(alpha=.15f), midnight.copy(alpha=.93f)))))
         val wide = maxWidth >= 620.dp && maxWidth > maxHeight * 1.25f
+        val wideHeight = (maxHeight - 20.dp).coerceIn(300.dp, 455.dp)
         val columns: @Composable ColumnScope.() -> Unit = {
             LobbySign(room)
             Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween,
@@ -84,7 +85,7 @@ internal fun CasinoFloor(model: BlackjackViewModel, enter: (String) -> Unit, ope
                 Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(16.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(.45f),verticalArrangement=Arrangement.spacedBy(10.dp),content=columns)
-                    FloorScene(room,locked,enter,Modifier.weight(.55f))
+                    FloorScene(room,locked,enter,Modifier.weight(.55f),wideHeight)
                 }
             } else {
                 Column(Modifier.widthIn(max=570.dp).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp),content=columns)
@@ -138,13 +139,13 @@ private fun LobbySign(room:RoomStyle) {
 }
 
 @Composable
-private fun FloorScene(room:RoomStyle,locked:Boolean,enter:(String)->Unit,modifier:Modifier) {
+private fun FloorScene(room:RoomStyle,locked:Boolean,enter:(String)->Unit,modifier:Modifier,wideHeight:Dp?=null) {
     val context=LocalContext.current
     var host by remember(room) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(room) { host=withContext(Dispatchers.Default){decodeDealer(context,room)} }
     BoxWithConstraints(modifier.testTag("casino-floor")) {
         val sceneWidth = maxWidth
-        val sceneHeight = (sceneWidth*1.06f).coerceIn(340.dp,455.dp)
+        val sceneHeight = wideHeight ?: (sceneWidth*1.06f).coerceIn(340.dp,455.dp)
         val hostSize = sceneHeight*.29f
         Box(Modifier.fillMaxWidth().height(sceneHeight)) {
             Canvas(Modifier.align(Alignment.TopCenter).size(hostSize)) {

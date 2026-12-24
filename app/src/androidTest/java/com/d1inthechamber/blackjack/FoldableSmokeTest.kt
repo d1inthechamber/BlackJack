@@ -1,6 +1,7 @@
 package com.d1inthechamber.blackjack
 
 import android.content.pm.ActivityInfo
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.content.res.Configuration
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -38,10 +39,21 @@ class FoldableSmokeTest {
         rule.waitForIdle();clearLauncherDialog()
         // Compose can be idle before the emulator compositor presents its frame.
         Thread.sleep(800)
-        val bitmap=automation.takeScreenshot()
+        // Capture the app surface at its native size, excluding system bars.
+        val bitmap=rule.onRoot().captureToImage().asAndroidBitmap()
         val file=File(rule.activity.getExternalFilesDir(null),"fold-$name.png")
         file.outputStream().use{bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)};bitmap.recycle()
         shell("cp ${file.absolutePath} /sdcard/Download/fold-$name.png")
+    }
+
+    private fun checkFloor(mode: String) {
+        rule.onNodeWithTag("nav-games").performClick()
+        rule.onNodeWithText("CAREER").assertIsDisplayed()
+        rule.onNodeWithText("STATS").assertIsDisplayed()
+        rule.onNodeWithTag("casino-floor").assertIsDisplayed()
+        capture("lobby-$mode")
+        for (game in floorGames) rule.onNodeWithText(game).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("CRAPS").performScrollTo().performClick()
     }
 
     private fun checkCardTables(mode:String) {
@@ -79,16 +91,18 @@ class FoldableSmokeTest {
             rule.runOnUiThread{ViewModelProvider(rule.activity)[BlackjackViewModel::class.java].startNew()}
             resize("1840x2208",420)
             visibleInsideRoot("nav-games");visibleInsideRoot("nav-rooms");visibleInsideRoot("settings-button")
-            rule.onNodeWithText("CRAPS").performScrollTo().performClick()
+            checkFloor("unfolded")
             visibleInsideRoot("craps-street");rule.onNodeWithTag("craps-roll").performScrollTo();visibleInsideRoot("craps-roll");assertTrue("Keep craps controls below the street",
                 rule.onNodeWithTag("craps-roll").fetchSemanticsNode().boundsInRoot.top>=rule.onNodeWithTag("craps-street").fetchSemanticsNode().boundsInRoot.bottom);capture("unfolded");checkCardTables("unfolded")
 
             resize("1080x2092",420)
+            checkFloor("folded")
             visibleInsideRoot("nav-games");visibleInsideRoot("craps-street");rule.onNodeWithTag("craps-roll").performScrollTo();visibleInsideRoot("craps-roll");assertTrue("Keep craps controls below the street",
                 rule.onNodeWithTag("craps-roll").fetchSemanticsNode().boundsInRoot.top>=rule.onNodeWithTag("craps-street").fetchSemanticsNode().boundsInRoot.bottom);capture("folded");checkCardTables("folded")
 
             rule.runOnUiThread{rule.activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE}
             rule.waitUntil(10000){rule.activity.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE}
+            checkFloor("landscape")
             visibleInsideRoot("nav-games");rule.onNodeWithTag("craps-roll").performScrollTo();visibleInsideRoot("craps-roll");assertTrue("Keep craps controls below the street",
                 rule.onNodeWithTag("craps-roll").fetchSemanticsNode().boundsInRoot.top>=rule.onNodeWithTag("craps-street").fetchSemanticsNode().boundsInRoot.bottom);capture("landscape");checkCardTables("landscape")
         }finally{

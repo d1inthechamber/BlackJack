@@ -3,7 +3,7 @@
 set -uo pipefail
 mode="${1:?phone or fold}"
 if [[ "$mode" == "phone" ]]; then
-  classes=com.d1inthechamber.blackjack.CasinoSmokeTest,com.d1inthechamber.blackjack.TableSmokeTest,com.d1inthechamber.blackjack.UpgradeSmokeTest
+  classes=com.d1inthechamber.blackjack.CasinoSmokeTest,com.d1inthechamber.blackjack.TableSmokeTest,com.d1inthechamber.blackjack.UpgradeSmokeTest,com.d1inthechamber.blackjack.PokerResultSmokeTest,com.d1inthechamber.blackjack.SplitResultSmokeTest
   evidence=screenshots
 else
   classes=com.d1inthechamber.blackjack.FoldableSmokeTest
@@ -19,12 +19,12 @@ pull_shot() {
 if [[ "$mode" == "phone" ]]; then
   for name in portrait-hit landscape-hit; do pull_shot "royal-felt-$name" "$name"; done
   for room in carnival egypt iron west punk green; do pull_shot "royal-felt-room-$room" "room-$room"; done
-  for game in lobby career stats slots solitaire poker settings rooms craps craps-win craps-player-pull craps-opponent-pull craps-opponent-receive slots-vegas slots-carnival slots-egypt slots-iron slots-west slots-punk slots-green solitaire-left solitaire-draw-three solitaire-win-motion solitaire-win-stack solitaire-no-moves craps-opponent-hold craps-opponent-throw craps-hand-vegas craps-hand-carnival craps-hand-egypt craps-hand-iron craps-hand-west craps-hand-punk craps-hand-green; do
+  for game in lobby career stats poker-result split-result slots solitaire poker settings rooms craps craps-win craps-player-pull craps-opponent-pull craps-opponent-receive slots-vegas slots-carnival slots-egypt slots-iron slots-west slots-punk slots-green solitaire-left solitaire-draw-three solitaire-win-motion solitaire-win-stack solitaire-no-moves craps-opponent-hold craps-opponent-throw craps-hand-vegas craps-hand-carnival craps-hand-egypt craps-hand-iron craps-hand-west craps-hand-punk craps-hand-green; do
     pull_shot "chaos-$game" "chaos-$game"
   done
   adb logcat -d -s AndroidRuntime > android-runtime.log || true
 else
-  for name in unfolded folded landscape solitaire-unfolded solitaire-folded solitaire-landscape poker-unfolded poker-folded poker-landscape; do pull_shot "fold-$name" "$name"; done
+  for name in unfolded folded landscape lobby-unfolded lobby-folded lobby-landscape solitaire-unfolded solitaire-folded solitaire-landscape poker-unfolded poker-folded poker-landscape; do pull_shot "fold-$name" "$name"; done
   adb logcat -d -s AndroidRuntime > foldable-runtime.log || true
 fi
 if [[ "$test_status" -ne 0 ]]; then exit "$test_status"; fi
